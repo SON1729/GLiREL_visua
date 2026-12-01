@@ -1,0 +1,6 @@
+__pycache__/
+*.pyc
+.venv/
+models/glirel/pytorch_model.bin
+models/glirel/*.part
+.streamlit/secrets.toml

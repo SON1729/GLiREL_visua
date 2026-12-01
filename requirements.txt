@@ -1,0 +1,12 @@
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.6.0+cpu
+streamlit==1.52.1
+transformers==4.52.4
+huggingface_hub==0.36.0
+sentencepiece==0.2.1
+protobuf==5.29.5
+seqeval==1.2.2
+loguru==0.7.3
+PyYAML==6.0.3
+scikit-learn==1.7.2
+numpy==2.2.6

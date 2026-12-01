@@ -1,0 +1,49 @@
+<!doctype html><html lang="vi"><head><meta charset="utf-8"><link rel="stylesheet" href="assets/lab.css"><style>html,body{height:auto;overflow:auto;display:block}body{padding:8px 12px 32px;font-size:14px;line-height:1.75}h2{font-size:18px;margin:24px 0 8px}p{margin:8px 0}a{color:#67C5F5}code,pre{font:12px JetBrains,monospace;color:#BAA0F4}pre{white-space:pre-wrap;border:1px solid #27272A;padding:16px}table{border-collapse:collapse;width:100%}td,th{text-align:left;padding:10px;border-bottom:1px solid #27272A}th{color:#A1A1AA}small{color:#A1A1AA}</style></head><body>
+<h2>Phạm vi & nguồn</h2>
+<p>Demo relation classification với entity spans do người dùng cung cấp. Không có NER hay hợp nhất đồng tham chiếu. Câu và nhãn có thể đổi trực tiếp; checkpoint là <code>jackboyla/glirel-large-v0</code>. Tên nhãn “zero-shot” mô tả cách dùng; demo không chứng minh một nhãn cụ thể chưa từng xuất hiện khi huấn luyện.</p>
+<p><a href="https://arxiv.org/html/2501.03172v1" target="_blank" rel="noreferrer">Boylan, Hokamp & Ghalandari (2025), GLiREL, §3 và Appendix A.2</a> · <a href="https://github.com/jackboyla/GLiREL" target="_blank" rel="noreferrer">Mã nguồn tác giả</a> · <a href="https://huggingface.co/jackboyla/glirel-large-v0/tree/40a523e12a8432d6da364cf2a195a28755ff04d3" target="_blank" rel="noreferrer">Checkpoint được cố định revision</a>.</p>
+<h2>Hợp đồng input</h2>
+<p>Tokenize bằng regex của public API upstream: <code>\w+(?:[-_]\w+)*|\S</code>. Entity span dùng chỉ số token 0-based, hai đầu inclusive. Mỗi lần mention xuất hiện tạo một span riêng. Demo giới hạn 120 token, 2–8 mentions, 1–8 nhãn và 512 subtokens gồm cả prompt.</p>
+<pre>elements = ["[REL]", label₀, "[REL]", label₁, …, "[SEP]", x₀, x₁, …]
+subtokens = DeBERTaTokenizer(elements, is_split_into_words=True)
+gᵢ = last_hidden_state[first_subtoken(i)]        ∈ R¹⁰²⁴
+hᵢ = Linear(gᵢ)                                  ∈ R⁷⁶⁸</pre>
+<h2>Pipeline thực tế của checkpoint</h2>
+<p>Paper mô tả kiến trúc ở mức tổng quát; giao diện bám các module đang thực thi trong source. Cụ thể checkpoint bổ sung BiLSTM trên phần văn bản, chiếu riêng hai đầu span và dùng chiến lược nhãn <code>both</code>.</p>
+<pre>H = BiLSTM(h_text)                 # bidirectional: 384 + 384 = 768
+aᵤ = FFN_start(H[startᵤ])
+bᵤ = FFN_end(H[endᵤ])
+eᵤ = FFN_entity(ReLU(concat(aᵤ, bᵤ)))
+κᵤᵥ = FFN_pair(concat(eᵤ, eᵥ)), u ≠ v
+pₜ = (h_[REL]ₜ + h_labelₜ) / 2
+qₜ = W₂ ReLU(W₁ pₜ + b₁) + b₂
+zᵤᵥₜ = Σ[d=0..767] κᵤᵥ[d] qₜ[d]
+sᵤᵥₜ = 1 / (1 + exp(−zᵤᵥₜ))</pre>
+<p>FFN của nhãn có kích thước 768 → 3072 → 768. Các projection FFN khác dùng Linear → ReLU → Dropout → Linear. <code>model.eval()</code> tắt dropout; <code>torch.inference_mode()</code> tắt autograd. Chạy CPU float32. Thời gian hiển thị đo forward có hooks, không gồm tải model, kiểm tra decoder và ghi file. Điểm sigmoid độc lập giữa các nhãn, không chuẩn hóa tổng bằng 1, chưa được hiệu chuẩn.</p>
+<p><code>refine_prompt=false</code>, <code>refine_relation=false</code>, <code>coref_classifier=false</code>. Không có cảnh refinement được giả lập. Attention trong DeBERTa vẫn được tính nội bộ; giao diện không trình bày bản đồ attention. Heatmap Encoder biểu diễn hidden states có dấu.</p>
+<table><thead><tr><th>Cảnh</th><th>Source upstream / phép tính</th></tr></thead><tbody>
+<tr><td>Input</td><td><code>model.batch_predict_relations</code>; <code>base.preprocess_spans</code></td></tr>
+<tr><td>Tokenize</td><td><code>model.compute_score</code>; <code>transformer_embeddings.embed</code></td></tr>
+<tr><td>Encoder</td><td><code>token_rep.TokenRepLayer</code>; first subtoken; Linear 1024→768</td></tr>
+<tr><td>Entity</td><td><code>layers.LstmSeq2SeqEncoder</code>; <code>rel_rep.SpanMarkerV1</code></td></tr>
+<tr><td>Pair</td><td><code>base.generate_entity_pairs_indices</code>; <code>rel_rep.RelMarkerv0</code></td></tr>
+<tr><td>Label FFN</td><td><code>model.compute_score</code>; <code>prompt_rep_layer</code></td></tr>
+<tr><td>Scoring</td><td><code>layers.ScorerLayer</code>, scorer="dot"</td></tr>
+<tr><td>Decode</td><td><code>model.predict</code>; <code>batch_predict_relations</code>, threshold rồi top-k/cặp</td></tr>
+</tbody></table>
+<h2>Đọc biểu đồ & animation</h2>
+<p>Màu cố định: xám xanh cho text/context, xanh dương cho head, cam cho tail, tím cho nhãn, xanh lá cho điểm/kết quả. Bar có trục zero chung; Encoder dùng chung miền màu trong lớp đang chọn. Vector strip là 12 chiều đầu có nhãn, không phải toàn bộ vector. Scoring cho chọn một trong 64 cửa sổ 12 chiều, phủ đủ 768 chiều; tổng luôn dùng đủ 768 chiều. FFN hiển thị 8 đóng góp lớn nhất theo trị tuyệt đối, tổng vẫn bao gồm đủ 3072.</p>
+<p>Play chạy qua các cảnh với 6 giây/cảnh ở 1×. Luồng nét đứt thể hiện truyền dữ liệu; ghép co giãn theo trục ngang thể hiện concat; Encoder quét qua hidden states từng lớp; Scoring duyệt cửa sổ chiều và thanh sigmoid tăng theo giá trị. Đây là phát lại trace của một forward đã hoàn tất, không phải đồng hồ runtime model. Pause dừng animation. Scrubber chọn vị trí trong timeline; ←/→ chọn cảnh, Space đổi Play/Pause.</p>
+<h2>Checkpoint & trace</h2>
+<p>Checkpoint fine-tuned chứa cả DeBERTa và các head. Loader dựng kiến trúc từ config local, sau đó <code>load_state_dict(strict=True, assign=True)</code>; không dùng trọng số random cho inference. Source vendored giữ nguyên. Không cần tải lại base encoder.</p>
+<p>Mỗi input được cache bằng SHA-256 của schema, revision, câu, entity input và nhãn. Nút “Chạy inference” ép forward mới; chọn lại kịch bản có thể phát lại trace đã lưu. Đổi cặp/nhãn xem cùng forward; sửa nhãn trong input sẽ chạy lại toàn bộ vì prompt thay đổi ngữ cảnh.</p>
+<pre>checkpoints/runs/&lt;run_id&gt;/
+  trace.json   # input, spans, ids, word_ids, vector slices, logits, scores, provenance
+  tensors.npz  # lossless float32: all encoder layers, LSTM, endpoint projections,
+               # entities, pair concat/vector, label mean/activations/full weights,
+               # logits, sigmoid scores, input_ids and attention_mask</pre>
+<p>Hooks quan sát module upstream. Mỗi forward có trace được đối chiếu thêm với public <code>model.predict</code>, sai số cho phép &lt; 10⁻⁶. Test độc lập khôi phục dot product, sigmoid và neuron FFN từ tensor đã lưu. <code>attention_mask</code> là padding mask, không phải attention weights.</p>
+<h2>Giới hạn & giấy phép</h2>
+<p>Checkpoint không bảo đảm đúng mọi quan hệ. Ví dụ phủ định, đại từ hoặc đổi cách viết nhãn có thể làm sai kết quả. Demo dùng câu tiếng Anh phù hợp checkpoint, giao diện tiếng Việt. Không đánh giá lại các benchmark trong paper.</p>
+<p>README upstream ghi CC BY-NC-SA 4.0; metadata pyproject ghi Apache-2.0. Bản giao giữ cả hai thông báo và dùng với mục đích nghiên cứu phi thương mại. Inter và JetBrains Mono kèm giấy phép trong <code>assets/fonts/</code>. Xem <code>THIRD_PARTY_NOTICES.md</code> và <code>models/manifest.json</code>.</p>
+</body></html>
